@@ -19,8 +19,8 @@ import { useNavigate } from 'react-router-dom';
 const PER_PAGE = 10;
 
 export default function Customers() {
-  const { customers, setCustomers, addCustomer, updateCustomer, removeCustomer } = useStore();
-  const [loading, setLoading] = useState(true);
+  const { customers, setCustomers, customersPages, setCustomersPage, addCustomer, updateCustomer, removeCustomer } = useStore();
+  const [loading, setLoading] = useState(!customersPages['1_']);
   const [error, setError] = useState(null);
   const [page, setPage] = useState(1);
   const [searchTerm, setSearchTerm] = useState('');
@@ -37,8 +37,17 @@ export default function Customers() {
   };
   const [formData, setFormData] = useState(initialForm);
 
-  const loadData = useCallback(async () => {
-    setLoading(true);
+  const loadData = useCallback(async (forceFetch = false) => {
+    const cacheKey = `${page}_${debouncedSearch}`;
+    const cached = useStore.getState().customersPages[cacheKey];
+
+    if (cached && !forceFetch) {
+      setCustomers(cached);
+      setLoading(false);
+      return;
+    }
+
+    if (!cached) setLoading(true);
     setError(null);
     let qParams = [`page=${page}`, `limit=${PER_PAGE}`];
     if (debouncedSearch) qParams.push(`name=${encodeURIComponent(debouncedSearch)}`);
@@ -48,13 +57,16 @@ export default function Customers() {
     // 404 means "no customers found" — treat as empty, not an error
     if (apiError && data === null) {
       setCustomers([]);
+      setCustomersPage(cacheKey, []);
     } else if (apiError) {
-      setError(apiError);
+      if (!cached) setError(apiError);
     } else {
-      setCustomers(data?.data || []);
+      const list = data?.data || [];
+      setCustomers(list);
+      setCustomersPage(cacheKey, list);
     }
     setLoading(false);
-  }, [page, debouncedSearch, setCustomers]);
+  }, [page, debouncedSearch, setCustomers, setCustomersPage]);
 
   useEffect(() => {
     const timer = setTimeout(() => {

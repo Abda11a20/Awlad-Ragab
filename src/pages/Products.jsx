@@ -18,8 +18,8 @@ import { Search, Plus, Edit2, Trash2, PackagePlus } from 'lucide-react';
 const PER_PAGE = 10;
 
 export default function Products() {
-  const { products, setProducts, addProduct, updateProduct, removeProduct } = useStore();
-  const [loading, setLoading] = useState(true);
+  const { products, setProducts, productsPages, setProductsPage, addProduct, updateProduct, removeProduct } = useStore();
+  const [loading, setLoading] = useState(!productsPages['1_']);
   const [error, setError] = useState(null);
   const [page, setPage] = useState(1);
   const [searchTerm, setSearchTerm] = useState('');
@@ -37,8 +37,17 @@ export default function Products() {
   const [stockProduct, setStockProduct] = useState(null);
   const [stockData, setStockData] = useState({ operation: 'ADD', quantity: '' });
 
-  const loadData = useCallback(async () => {
-    setLoading(true);
+  const loadData = useCallback(async (forceFetch = false) => {
+    const cacheKey = `${page}_${debouncedSearch}`;
+    const cached = useStore.getState().productsPages[cacheKey];
+
+    if (cached && !forceFetch) {
+      setProducts(cached);
+      setLoading(false);
+      return;
+    }
+
+    if (!cached) setLoading(true);
     setError(null);
     let qParams = [`page=${page}`, `limit=${PER_PAGE}`];
     if (debouncedSearch) qParams.push(`name=${encodeURIComponent(debouncedSearch)}`);
@@ -48,13 +57,16 @@ export default function Products() {
     // 404 means "no products found" — treat as empty, not an error
     if (apiError && data === null) {
       setProducts([]);
+      setProductsPage(cacheKey, []);
     } else if (apiError) {
-      setError(apiError);
+      if (!cached) setError(apiError);
     } else {
-      setProducts(data?.data || []);
+      const list = data?.data || [];
+      setProducts(list);
+      setProductsPage(cacheKey, list);
     }
     setLoading(false);
-  }, [page, debouncedSearch, setProducts]);
+  }, [page, debouncedSearch, setProducts, setProductsPage]);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -160,7 +172,7 @@ export default function Products() {
     const label = isBox ? `${qty} علبة` : `${qty} قطعة`;
     toast.success(stockData.operation === 'ADD' ? `تمت إضافة ${label} بنجاح` : `تم سحب ${label} بنجاح`);
     setIsStockOpen(false);
-    loadData();
+    loadData(true);
   };
 
   return (

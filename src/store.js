@@ -30,7 +30,12 @@ const useStore = create((set) => ({
   logout: () => {
     localStorage.removeItem('mz_token');
     localStorage.removeItem('mz_logged');
-    set({ isLoggedIn: false, products: [], customers: [], invoices: [] });
+    set({
+      isLoggedIn: false,
+      products: [], customers: [], invoices: [],
+      allProducts: [], allCustomers: [],
+      productsPages: {}, customersPages: {}, invoicesCache: {}
+    });
   },
 
   /* ── Theme ───────────────────────────────────────────────────── */
@@ -58,23 +63,60 @@ const useStore = create((set) => ({
   /* ── Products Cache ──────────────────────────────────────────── */
 
   products: [],
-  setProducts:   (p) => set({ products: p }),
-  addProduct:    (p) => set((s) => ({ products: [p, ...s.products] })),
-  updateProduct: (id, p) => set((s) => ({ products: s.products.map(x => x._id === id ? p : x) })),
-  removeProduct: (id)    => set((s) => ({ products: s.products.filter(x => x._id !== id) })),
+  allProducts: [],
+  productsPages: {},
+  setProducts: (p) => set({ products: p }),
+  setAllProducts: (p) => set({ allProducts: p }),
+  setProductsPage: (key, p) => set((s) => ({ productsPages: { ...s.productsPages, [key]: p } })),
+  addProduct: (p) => set((s) => ({
+    products: [p, ...s.products],
+    allProducts: s.allProducts.length ? [p, ...s.allProducts] : [],
+    productsPages: {},
+    dashboardData: null,
+  })),
+  updateProduct: (id, p) => set((s) => ({
+    products: s.products.map(x => x._id === id ? p : x),
+    allProducts: s.allProducts.map(x => x._id === id ? p : x),
+    productsPages: {},
+    dashboardData: null,
+  })),
+  removeProduct: (id) => set((s) => ({
+    products: s.products.filter(x => x._id !== id),
+    allProducts: s.allProducts.filter(x => x._id !== id),
+    productsPages: {},
+    dashboardData: null,
+  })),
 
   /* ── Customers Cache ─────────────────────────────────────────── */
 
   customers: [],
-  setCustomers:   (c) => set({ customers: c }),
-  addCustomer:    (c) => set((s) => ({ customers: [c, ...s.customers] })),
-  updateCustomer: (id, c) => set((s) => ({ customers: s.customers.map(x => x._id === id ? c : x) })),
-  removeCustomer: (id)    => set((s) => ({ customers: s.customers.filter(x => x._id !== id) })),
+  allCustomers: [],
+  customersPages: {},
+  setCustomers: (c) => set({ customers: c }),
+  setAllCustomers: (c) => set({ allCustomers: c }),
+  setCustomersPage: (key, c) => set((s) => ({ customersPages: { ...s.customersPages, [key]: c } })),
+  addCustomer: (c) => set((s) => ({
+    customers: [c, ...s.customers],
+    allCustomers: s.allCustomers.length ? [c, ...s.allCustomers] : [],
+    customersPages: {},
+  })),
+  updateCustomer: (id, c) => set((s) => ({
+    customers: s.customers.map(x => x._id === id ? c : x),
+    allCustomers: s.allCustomers.map(x => x._id === id ? c : x),
+    customersPages: {},
+  })),
+  removeCustomer: (id) => set((s) => ({
+    customers: s.customers.filter(x => x._id !== id),
+    allCustomers: s.allCustomers.filter(x => x._id !== id),
+    customersPages: {},
+  })),
 
   /* ── Invoices Cache ──────────────────────────────────────────── */
 
   invoices: [],
+  invoicesCache: {},
   setInvoices: (i) => set({ invoices: i }),
+  setInvoicesCache: (key, i) => set((s) => ({ invoicesCache: { ...s.invoicesCache, [key]: i } })),
 
   /* ── Dashboard Cache ─────────────────────────────────────────── */
 
@@ -85,7 +127,12 @@ const useStore = create((set) => ({
 
   /** Clears all cached entity data. Called after create/update/delete mutations
    *  to force a fresh re-fetch on next page load. */
-  clearCache: () => set({ products: [], customers: [], invoices: [], dashboardData: null }),
+  clearCache: () => set({
+    products: [], customers: [], invoices: [],
+    allProducts: [], allCustomers: [],
+    productsPages: {}, customersPages: {}, invoicesCache: {},
+    dashboardData: null
+  }),
 }));
 
 export default useStore;

@@ -37,9 +37,55 @@ const formatQuantity = (qty, unitsPerBox = 1) => {
   return `${qty} قطعة`;
 };
 
+const fetchAllPagesParallel = async (fetchFn, batchSize = 5, maxPages = 50, limit = 10, onFirstBatch = null) => {
+  const firstRes = await fetchFn(1, limit);
+  if (firstRes.error) {
+    return { items: [], error: firstRes.data === null ? null : firstRes.error };
+  }
+  const firstData = firstRes.data?.data || [];
+  if (onFirstBatch) onFirstBatch(firstData);
+
+  if (firstData.length < 10) {
+    return { items: firstData, error: null };
+  }
+
+  let allItems = [...firstData];
+  let currentPage = 2;
+  let keepGoing = true;
+
+  while (keepGoing && currentPage <= maxPages) {
+    const pagesToFetch = [];
+    for (let i = 0; i < batchSize && (currentPage + i) <= maxPages; i++) {
+      pagesToFetch.push(currentPage + i);
+    }
+
+    const results = await Promise.all(pagesToFetch.map(pg => fetchFn(pg, limit)));
+
+    for (const res of results) {
+      const fetched = res.data?.data || [];
+      if (fetched.length > 0) {
+        allItems.push(...fetched);
+      }
+      if (res.error || fetched.length < 10) {
+        keepGoing = false;
+        break;
+      }
+    }
+    currentPage += batchSize;
+  }
+
+  return { items: allItems, error: null };
+};
+
 export default function Invoices() {
-  const { invoices, setInvoices, products, setProducts, customers, setCustomers, clearCache } = useStore();
-  const [loading, setLoading] = useState(true);
+  const {
+    invoices, setInvoices,
+    invoicesCache, setInvoicesCache,
+    allProducts, setAllProducts,
+    allCustomers, setAllCustomers,
+    clearCache
+  } = useStore();
+  const [loading, setLoading] = useState(!invoicesCache['_']);
   const [error, setError] = useState(null);
   const [page, setPage] = useState(1);
   const [filterStatus, setFilterStatus] = useState('');
@@ -70,44 +116,79 @@ export default function Invoices() {
   // Sorting state (desc: newest to oldest, asc: oldest to newest)
   const [sortOrder, setSortOrder] = useState('desc');
 
+  const preloadDropdownData = useCallback(async () => {
+    const state = useStore.getState();
+    const tasks = [];
 
-
-  const loadData = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    let allInvoices = [];
-    let pg = 1;
-    let more = true;
-    const LIMIT = 100;
-
-    while (more && pg <= 50) {
-      let q = [`page=${pg}`, `limit=${LIMIT}`];
-      if (filterStatus) q.push(`status=${filterStatus}`);
-      if (filterMethod) q.push(`paymentMethod=${filterMethod}`);
-      const qs = '?' + q.join('&');
-
-      const { data, error: apiError } = await invoicesAPI.getAll(qs);
-      
-      if (apiError && data === null) {
-        if (pg === 1) setInvoices([]);
-        more = false;
-      } else if (apiError) {
-        if (pg === 1) setError(apiError);
-        more = false;
-      } else {
-        const fetched = data?.data || [];
-        allInvoices = [...allInvoices, ...fetched];
-        more = fetched.length > 0 && (fetched.length === LIMIT || fetched.length === 10);
-        pg++;
-      }
+    if (!state.allProducts || state.allProducts.length === 0) {
+      tasks.push(
+        fetchAllPagesParallel((pg, lim) => productsAPI.getAll(`?page=${pg}&limit=${lim}`), 5, 50, 10)
+          .then(({ items }) => {
+            if (items.length > 0) setAllProducts(items);
+          })
+      );
     }
-    setInvoices(allInvoices);
+
+    if (!state.allCustomers || state.allCustomers.length === 0) {
+      tasks.push(
+        fetchAllPagesParallel((pg, lim) => customersAPI.getAll(`?page=${pg}&limit=${lim}`), 5, 50, 10)
+          .then(({ items }) => {
+            if (items.length > 0) setAllCustomers(items);
+          })
+      );
+    }
+
+    if (tasks.length > 0) {
+      await Promise.all(tasks);
+    }
+  }, [setAllProducts, setAllCustomers]);
+
+  const loadData = useCallback(async (forceFetch = false) => {
+    const cacheKey = `${filterStatus}_${filterMethod}`;
+    const cached = useStore.getState().invoicesCache[cacheKey];
+
+    if (cached && !forceFetch) {
+      setInvoices(cached);
+      setLoading(false);
+      return;
+    }
+
+    if (!cached) setLoading(true);
+    setError(null);
+
+    const { items, error: fetchErr } = await fetchAllPagesParallel(
+      (pg, lim) => {
+        let q = [`page=${pg}`, `limit=${lim}`];
+        if (filterStatus) q.push(`status=${filterStatus}`);
+        if (filterMethod) q.push(`paymentMethod=${filterMethod}`);
+        return invoicesAPI.getAll('?' + q.join('&'));
+      },
+      5,
+      50,
+      100,
+      (firstBatch) => {
+        // Show the first batch immediately if we didn't have cached data
+        if (!cached && firstBatch.length > 0) {
+          setInvoices(firstBatch);
+          setLoading(false);
+        }
+      }
+    );
+
+    if (fetchErr) {
+      if (!cached) setError(fetchErr);
+    } else {
+      setInvoices(items);
+      setInvoicesCache(cacheKey, items);
+    }
     setLoading(false);
-  }, [filterStatus, filterMethod, setInvoices]);
+  }, [filterStatus, filterMethod, setInvoices, setInvoicesCache]);
 
   useEffect(() => {
     loadData();
-  }, [loadData]);
+    // Preload products & customers in the background so "New Invoice" opens with 0 delay
+    preloadDropdownData();
+  }, [loadData, preloadDropdownData]);
 
   // Client-side pagination of the sorted invoices
   const rawItems = invoices || [];
@@ -119,48 +200,17 @@ export default function Invoices() {
   const currentItems = sortedItems.slice((page - 1) * PER_PAGE, page * PER_PAGE);
   const hasNextPage = sortedItems.length > page * PER_PAGE;
 
-  const openCreate = async () => {
-    // Load ALL products by paginating through every page (backend returns 10 per page)
-    const BACKEND_LIMIT = 10;
-    let allProducts = [];
-    let pg = 1;
-    let more = true;
-    while (more) {
-      const { data } = await productsAPI.getAll(`?page=${pg}&limit=${BACKEND_LIMIT}`);
-      if (data?.data && data.data.length > 0) {
-        allProducts = [...allProducts, ...data.data];
-        more = data.data.length === BACKEND_LIMIT; // if less than limit, it's the last page
-        pg++;
-      } else {
-        more = false;
-      }
-    }
-    if (allProducts.length > 0) setProducts(allProducts);
-
-    // Load ALL customers by paginating through every page
-    let allCustomers = [];
-    pg = 1;
-    more = true;
-    while (more) {
-      const { data } = await customersAPI.getAll(`?page=${pg}&limit=${BACKEND_LIMIT}`);
-      if (data?.data && data.data.length > 0) {
-        allCustomers = [...allCustomers, ...data.data];
-        more = data.data.length === BACKEND_LIMIT;
-        pg++;
-      } else {
-        more = false;
-      }
-    }
-    if (allCustomers.length > 0) setCustomers(allCustomers);
-
-    setCreateData({ customerId: '', paymentMethod: 'cash', discount: 0, paidAmount: 0, items: [{ productId: '', quantity: '', unitPrice: 0, unitType: 'UNIT' }] });
+  const openCreate = () => {
+    setCreateData({ customerId: '', paymentMethod: 'cash', discount: 0, paidAmount: 0, items: [{ productId: '', quantity: '', unitPrice: 0, unitType: 'BOX' }] });
     setIsCreateOpen(true);
+    // Ensure dropdown data is loaded (instant if already cached, parallel in background if not)
+    preloadDropdownData();
   };
 
   const handleCreateItemChange = (index, field, value) => {
     const newItems = [...createData.items];
     if (field === 'productId') {
-      const prod = products.find(p => p._id === value);
+      const prod = allProducts.find(p => p._id === value);
       newItems[index] = { ...newItems[index], productId: value, unitPrice: prod ? prod.unitPrice : 0 };
     } else {
       newItems[index] = { ...newItems[index], [field]: value };
@@ -169,7 +219,7 @@ export default function Invoices() {
   };
 
   const addCreateItem = () => {
-    setCreateData({ ...createData, items: [...createData.items, { productId: '', quantity: '', unitPrice: 0, unitType: 'UNIT' }] });
+    setCreateData({ ...createData, items: [...createData.items, { productId: '', quantity: '', unitPrice: 0, unitType: 'BOX' }] });
   };
 
   const removeCreateItem = (index) => {
@@ -181,7 +231,7 @@ export default function Invoices() {
     let subtotal = createData.items.reduce((sum, item) => {
       const qty = parseFloat(item.quantity) || 0;
       const price = parseFloat(item.unitPrice) || 0;
-      const prod = products.find(p => p._id === item.productId);
+      const prod = allProducts.find(p => p._id === item.productId);
       const multiplier = item.unitType === 'BOX' && prod ? prod.unitsPerBox : 1;
       return sum + (qty * multiplier * price);
     }, 0);
@@ -211,7 +261,7 @@ export default function Invoices() {
 
     // ══════ التحقق من المخزون قبل الإرسال ══════
     for (const item of validItems) {
-      const prod = products.find(p => p._id === item.productId);
+      const prod = allProducts.find(p => p._id === item.productId);
       if (!prod) {
         return toast.error('منتج غير موجود، يرجى تحديث الصفحة');
       }
@@ -243,7 +293,7 @@ export default function Invoices() {
       discount: Math.round(discount * 100) / 100,
       paidAmount: safePaid,
       items: validItems.map(i => {
-        const prod = products.find(p => p._id === i.productId);
+        const prod = allProducts.find(p => p._id === i.productId);
         const multiplier = i.unitType === 'BOX' && prod ? prod.unitsPerBox : 1;
         return {
           productId: i.productId,
@@ -261,7 +311,8 @@ export default function Invoices() {
     clearCache();
     toast.success('تم إصدار الفاتورة بنجاح');
     setIsCreateOpen(false);
-    loadData();
+    loadData(true);
+    preloadDropdownData();
   };
 
   const openDelete = (inv) => {
@@ -278,7 +329,8 @@ export default function Invoices() {
     clearCache();
     toast.success('تم حذف الفاتورة بنجاح');
     setIsDeleteOpen(false);
-    loadData();
+    loadData(true);
+    preloadDropdownData();
   };
 
   const downloadPDF = async (inv) => {
@@ -354,7 +406,8 @@ export default function Invoices() {
     clearCache();
     toast.success('تمت معالجة الإرجاع بنجاح');
     setIsRefundOpen(false);
-    loadData();
+    loadData(true);
+    preloadDropdownData();
   };
 
   // Payment collection functions
@@ -386,7 +439,7 @@ export default function Invoices() {
     clearCache();
     toast.success('تم تحديث المبلغ المدفوع بنجاح');
     setIsPaymentOpen(false);
-    loadData();
+    loadData(true);
   };
 
   const totals = isCreateOpen ? calculateCreateTotals() : { subtotal: 0, discount: 0, total: 0, paid: 0, due: 0 };
@@ -569,7 +622,7 @@ export default function Invoices() {
                 emptyText="لا يوجد عميل بهذا الاسم"
                 options={[
                   { value: '', label: 'عميل نقدي (Walk-in)' },
-                  ...customers.map(c => ({ value: c._id, label: c.name, sub: c.phone }))
+                  ...allCustomers.map(c => ({ value: c._id, label: c.name, sub: c.phone }))
                 ]}
               />
             </div>
@@ -610,7 +663,7 @@ export default function Invoices() {
                       onChange={(val) => handleCreateItemChange(idx, 'productId', val)}
                       placeholder="ابحث عن منتج..."
                       emptyText="لا يوجد منتج بهذا الاسم"
-                      options={products.map(p => ({
+                      options={allProducts.map(p => ({
                         value: p._id,
                         label: p.name,
                         sub: `متاح: ${p.stock} | سعر: ${p.unitPrice} ج`
@@ -621,9 +674,9 @@ export default function Invoices() {
                     <div className="w-24 sm:w-20">
                       <input type="number" min="1" className={`${inputCls} text-center`} placeholder="الكمية" value={item.quantity} onChange={e => handleCreateItemChange(idx, 'quantity', e.target.value)} />
                     </div>
-                    <select className={`${inputCls} w-20 text-center text-xs px-1`} value={item.unitType || 'UNIT'} onChange={e => handleCreateItemChange(idx, 'unitType', e.target.value)}>
-                      <option value="UNIT">قطعة</option>
+                    <select className={`${inputCls} w-20 text-center text-xs px-1`} value={item.unitType || 'BOX'} onChange={e => handleCreateItemChange(idx, 'unitType', e.target.value)}>
                       <option value="BOX">علبة</option>
+                      <option value="UNIT">قطعة</option>
                     </select>
                     <button onClick={() => removeCreateItem(idx)} className="shrink-0 h-10 w-10 flex items-center justify-center bg-red-50 text-red-500 hover:bg-red-100 border border-red-100 rounded-xl transition-colors">
                       <Trash2 className="w-4 h-4" />
