@@ -124,11 +124,6 @@ export default function Products() {
     };
 
     if (currentId) {
-      // عند التعديل: نحسب boxesInStock من stock الحالي عشان الباك ميرستش المخزون
-      const originalProduct = products.find(p => p._id === currentId);
-      if (originalProduct) {
-        payload.boxesInStock = originalProduct.stock / finalUnitsPerBox;
-      }
       const { data, error } = await productsAPI.update(currentId, payload);
       if (error) return toast.error(error);
       updateProduct(currentId, data.data);
